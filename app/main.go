@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"strconv"
 	"strings"
 )
 
@@ -19,6 +18,7 @@ func main() {
 	}
 	defer l.Close()
 
+	store := NewStore()
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -26,11 +26,11 @@ func main() {
 			os.Exit(1)
 		}
 
-		go handleConnection(conn)
+		go handleConnection(conn, store)
 	}
 }
 
-func handleConnection(conn net.Conn) {
+func handleConnection(conn net.Conn, store *Store) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
 
@@ -59,61 +59,31 @@ func handleConnection(conn net.Conn) {
 				continue
 			}
 			_, err = conn.Write([]byte(encodeBulkString(args[1])))
+		case "SET":
+			if len(args) < 3 {
+				_, err = conn.Write([]byte("-ERR wrong number of arguments for 'SET' command\r\n"))
+				continue
+			}
+			store.Set(args[1], args[2])
+			_, err = conn.Write([]byte(encodeSimpleString("OK")))
+		case "GET":
+			if len(args) < 2 {
+				_, err = conn.Write([]byte("-ERR wrong number of arguments for 'GET' command\r\n"))
+				continue
+			}
+			val, ok := store.Get(args[1])
+			if !ok {
+				_, err = conn.Write([]byte("$-1\r\n"))
+			} else {
+				_, err = conn.Write([]byte(encodeBulkString(val)))
+			}
 		default:
 			_, err = conn.Write([]byte("-ERR unknown command '" + args[0] + "'\r\n"))
 		}
 
 		if err != nil {
 			fmt.Println("Error writing to connection: ", err.Error())
-			os.Exit(1)
+			return
 		}
 	}
-}
-
-func parseRESP(reader *bufio.Reader) ([]string, error) {
-	line, err := reader.ReadString('\n')
-
-	if err != nil {
-		return nil, err
-	}
-
-	line = strings.TrimSuffix(line, "\r\n")
-	if len(line) == 0 || line[0] != '*' {
-		return nil, fmt.Errorf("expected array prefix '*', got %q", line)
-	}
-
-	count, err := strconv.Atoi(line[1:])
-	if err != nil {
-		return nil, fmt.Errorf("invalid array length: %w", err)
-	}
-
-	args := make([]string, 0, count)
-	for i := 0; i < count; i++ {
-		lenLine, err := reader.ReadString('\n')
-		if err != nil {
-			return nil, err
-		}
-		lenLine = strings.TrimSuffix(lenLine, "\r\n")
-		if len(lenLine) == 0 || lenLine[0] != '$' {
-			return nil, fmt.Errorf("expected bulk string prefix '$', got %q", lenLine)
-		}
-
-		strLen, err := strconv.Atoi(lenLine[1:])
-		if err != nil {
-			return nil, fmt.Errorf("invalid bulk string length: %w", err)
-		}
-
-		buf := make([]byte, strLen+2)
-		if _, err := io.ReadFull(reader, buf); err != nil {
-			return nil, err
-		}
-
-		args = append(args, string(buf[:strLen]))
-	}
-
-	return args, nil
-}
-
-func encodeBulkString(s string) string {
-	return fmt.Sprintf("$%d\r\n%s\r\n", len(s), s)
 }
